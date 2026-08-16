@@ -2847,13 +2847,12 @@ class SupabaseService {
 
     const bytes = this.base64ToUint8Array(params.base64Data);
     const mimeType = params.mimeType || 'image/jpeg';
-    const file = new File([bytes], finalFileName, { type: mimeType });
+    const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 
-    // Do not set contentType here. supabase-js wraps File in FormData; overriding
-    // Content-Type to image/jpeg stores the multipart wrapper instead of the JPEG.
     const { error } = await supabase.storage
       .from(bucket)
-      .upload(storagePath, file, {
+      .upload(storagePath, body, {
+        contentType: mimeType,
         upsert: true
       });
 

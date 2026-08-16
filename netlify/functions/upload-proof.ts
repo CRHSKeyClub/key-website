@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { Readable } from 'node:stream';
+import { Readable } from 'stream';
 import { google } from 'googleapis';
 
 const SERVICE_ACCOUNT_SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -20,19 +20,13 @@ const getFolderId = () => {
 
 const getDriveClient = async () => {
   const folderId = getFolderId();
+  const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+  const privateKeyRaw = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
   const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
 
-  if (clientId && clientSecret && refreshToken) {
-    const auth = new google.auth.OAuth2(clientId, clientSecret);
-    auth.setCredentials({ refresh_token: refreshToken });
-    return { drive: google.drive({ version: 'v3', auth }), folderId };
-  }
-
-  const clientEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  const privateKeyRaw = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
-
+  // Prefer the original service-account bot if Netlify already has it.
   if (clientEmail && privateKeyRaw) {
     const auth = new google.auth.JWT({
       email: clientEmail,
@@ -43,8 +37,14 @@ const getDriveClient = async () => {
     return { drive: google.drive({ version: 'v3', auth }), folderId };
   }
 
+  if (clientId && clientSecret && refreshToken) {
+    const auth = new google.auth.OAuth2(clientId, clientSecret);
+    auth.setCredentials({ refresh_token: refreshToken });
+    return { drive: google.drive({ version: 'v3', auth }), folderId };
+  }
+
   throw new Error(
-    'Missing Google Drive auth. For a personal Gmail bot, set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, and GOOGLE_DRIVE_FOLDER_ID. A Gmail password will not work.'
+    'Missing Google Drive auth. Set GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_SERVICE_ACCOUNT_KEY, and GOOGLE_DRIVE_FOLDER_ID (original bot), or GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REFRESH_TOKEN.'
   );
 };
 

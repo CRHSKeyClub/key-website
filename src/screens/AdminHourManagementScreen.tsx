@@ -6,6 +6,7 @@ import { useModal } from '../contexts/ModalContext';
 import SupabaseService from '../services/SupabaseService';
 import {
   cleanProofDescription,
+  drivePreviewUrl,
   driveThumbnailUrl,
   driveViewUrl,
   extractLegacyPhotoDataUrl,
@@ -901,20 +902,32 @@ export default function AdminHourManagementScreen() {
                             </svg>
                             <span className="text-blue-400 font-semibold">Proof Photo Available</span>
                           </div>
-                          {imgSrc && (
+                          {storageUrl && (
                             <div className="relative group">
                               <img
-                                onClick={() => viewPhoto(request.event_name, imgSrc)}
-                                src={imgSrc}
+                                onClick={() => viewPhoto(request.event_name, storageUrl)}
+                                src={storageUrl}
                                 alt="Proof photo thumbnail"
                                 className="w-full h-auto max-h-64 object-contain rounded-lg cursor-pointer border border-slate-600 hover:border-blue-400 transition-colors bg-slate-900"
-                                onError={(event) => {
-                                  if (driveThumb && event.currentTarget.src !== driveThumb) {
-                                    event.currentTarget.src = driveThumb;
-                                  }
-                                }}
                               />
                             </div>
+                          )}
+                          {!storageUrl && photoData && (
+                            <div className="relative group">
+                              <img
+                                onClick={() => viewPhoto(request.event_name, photoData)}
+                                src={photoData}
+                                alt="Proof photo thumbnail"
+                                className="w-full h-auto max-h-64 object-contain rounded-lg cursor-pointer border border-slate-600 hover:border-blue-400 transition-colors bg-slate-900"
+                              />
+                            </div>
+                          )}
+                          {!storageUrl && !photoData && driveProof && (
+                            <iframe
+                              title="Proof photo"
+                              src={drivePreviewUrl(driveProof)}
+                              className="w-full h-72 rounded-lg border border-slate-600 bg-slate-900"
+                            />
                           )}
                           <div className="mt-2 flex gap-2">
                             {imgSrc && (
