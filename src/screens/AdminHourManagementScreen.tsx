@@ -1,9 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { useHours, HourRequest } from '../contexts/HourContext'; // Import HourRequest from HourContext
+import { useHours, HourRequest } from '../contexts/HourContext';
 import { useModal } from '../contexts/ModalContext';
 import SupabaseService from '../services/SupabaseService';
+import {
+  cleanProofDescription,
+  driveThumbnailUrl,
+  driveViewUrl,
+  extractLegacyPhotoDataUrl,
+  parseDriveToken,
+  parseStorageToken
+} from '../utils/proofPhoto';
 
 // Removed local HourRequest interface to use the one from HourContext
 
@@ -519,67 +527,9 @@ export default function AdminHourManagementScreen() {
     }
   };
 
-  const extractPhotoData = (description: string) => {
-    if (!description) return null;
-    
-    const patterns = [
-      /\[PHOTO_DATA:(.*?)\]/s,
-      /Photo:\s*([^\n|]+)/s,
-      /data:image\/[^;]+;base64,([A-Za-z0-9+/=\s\n]+)/s,
-      /([A-Za-z0-9+/=\s]{200,})/ 
-    ];
-    
-    for (const pattern of patterns) {
-      const match = description.match(pattern);
-      if (match) {
-        let photoData = (match[1] || match[0]).trim();
-        
-        photoData = photoData.replace(/\s+/g, '');
-        
-        if (photoData.startsWith('data:image/')) {
-          return photoData.replace(/\s+/g, '');
-        }
-        
-        if (photoData.length > 100 && /^[A-Za-z0-9+/=]+$/.test(photoData)) {
-          if (photoData.substring(0, 20).includes('iVBORw0KGgo')) {
-            return `data:image/png;base64,${photoData}`;
-          } else if (photoData.substring(0, 20).includes('/9j/')) {
-            return `data:image/jpeg;base64,${photoData}`;
-          } else {
-            return `data:image/jpeg;base64,${photoData}`;
-          }
-        }
-        
-        if (photoData.length > 100) {
-          return `data:image/jpeg;base64,${photoData}`;
-        }
-      }
-    }
-    
-    const textRemoved = description
-      .replace(/\[PHOTO_DATA:.*?\]/gs, '')
-      .replace(/Photo:.*?/g, '')
-      .replace(/data:image\/[^;]+;base64,/, '')
-      .replace(/[^A-Za-z0-9+/=\s]/g, '')
-      .replace(/\s+/g, '')
-      .trim();
-    
-    if (textRemoved.length > 100 && /^[A-Za-z0-9+/=]+$/.test(textRemoved)) {
-      return `data:image/jpeg;base64,${textRemoved}`;
-    }
-    
-    return null;
-  };
+  const extractPhotoData = (description: string) => extractLegacyPhotoDataUrl(description);
 
-  const cleanDescription = (description: string) => {
-    if (!description) return '';
-    return description
-      .replace(/Photo: [^|]+/, '')
-      .replace(/\[PHOTO_DATA:.*?\]/, '')
-      .replace(/\[PHOTO_STORAGE:.*?\]/, '')
-      .replace(/data:image\/[^;]+;base64,[^|]+/, '')
-      .trim();
-  };
+  const cleanDescription = (description: string) => cleanProofDescription(description);
 
   const viewPhoto = (imageName: string, imageData: string) => {
     setPhotoModal({
@@ -761,20 +711,23 @@ export default function AdminHourManagementScreen() {
         ) : (
           <div className="space-y-4">
             {filteredRequests.map((request, index) => {
-              const loadedDescription = loadedImageData[request.id] || request.description || null; // Changed request.descriptions to request.description
-              
+              const loadedDescription = loadedImageData[request.id] || request.description || null;
+              const driveProof = loadedDescription ? parseDriveToken(loadedDescription) : null;
+              const storageProof = loadedDescription ? parseStorageToken(loadedDescription) : null;
               const photoData = loadedDescription ? extractPhotoData(loadedDescription) : null;
+              const storageUrl = storageProof ? SupabaseService.getProofStoragePublicUrl(storageProof) : null;
+              const driveThumb = driveProof ? driveThumbnailUrl(driveProof) : null;
+              const imgSrc = photoData || storageUrl || driveThumb;
               
               const cleanDescriptionText = loadedDescription ? cleanDescription(loadedDescription) : '';
               const isProcessing = processingRequests.has(request.id);
               const isLoadingImage = loadingImages.has(request.id);
               
               const hasLoadedDescription = !!loadedImageData[request.id];
-              const hasDescription = !!request.description || hasLoadedDescription; // Changed request.descriptions to request.description
-              
-              const hasImageAvailable = !!request.image_name || hasDescription || !!photoData || !hasLoadedDescription;
-              
-              const canLoadImage = !hasDescription && !photoData;
+              const hasDescription = !!request.description || hasLoadedDescription;
+              const hasOffloadedProof = !!driveProof || !!storageProof;
+              const hasImageAvailable = !!request.image_name || hasDescription || !!photoData || hasOffloadedProof || !hasLoadedDescription;
+              const canLoadImage = !hasLoadedDescription && !photoData && !hasOffloadedProof;
               
               console.log(`📸 Request ${request.id} (${request.student_name}):`, {
                 image_name: request.image_name || 'NO image_name',
@@ -939,7 +892,7 @@ export default function AdminHourManagementScreen() {
                             </>
                           )}
                         </button>
-                      ) : photoData ? (
+                      ) : imgSrc || driveProof ? (
                         <>
                           <div className="flex items-center gap-2 mb-3">
                             <svg className="w-5 h-5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -948,49 +901,40 @@ export default function AdminHourManagementScreen() {
                             </svg>
                             <span className="text-blue-400 font-semibold">Proof Photo Available</span>
                           </div>
-                          <div className="relative group">
-                            <img
-                              onClick={() => viewPhoto(request.event_name, photoData)}
-                              src={photoData} 
-                              alt="Proof photo thumbnail"
-                              className="w-full h-auto max-h-64 object-contain rounded-lg cursor-pointer border border-slate-600 hover:border-blue-400 transition-colors"
-                            />
-                            <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-20 transition-opacity rounded-lg flex items-center justify-center">
-                              <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-black bg-opacity-50 text-white px-4 py-2 rounded-lg flex items-center gap-2">
-                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                                </svg>
-                                Click to view full size
-                              </div>
+                          {imgSrc && (
+                            <div className="relative group">
+                              <img
+                                onClick={() => viewPhoto(request.event_name, imgSrc)}
+                                src={imgSrc}
+                                alt="Proof photo thumbnail"
+                                className="w-full h-auto max-h-64 object-contain rounded-lg cursor-pointer border border-slate-600 hover:border-blue-400 transition-colors bg-slate-900"
+                                onError={(event) => {
+                                  if (driveThumb && event.currentTarget.src !== driveThumb) {
+                                    event.currentTarget.src = driveThumb;
+                                  }
+                                }}
+                              />
                             </div>
-                          </div>
+                          )}
                           <div className="mt-2 flex gap-2">
-                            <button
-                              onClick={() => viewPhoto(request.event_name, photoData)}
-                              className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center justify-center gap-2 font-medium transition-colors"
-                            >
-                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                              </svg>
-                              View Full Size
-                            </button>
-                            <button
-                              onClick={() => {
-                                const link = document.createElement('a');
-                                link.href = photoData;
-                                link.download = request.image_name || `${request.event_name}_proof.jpg`;
-                                document.body.appendChild(link);
-                                link.click();
-                                document.body.removeChild(link);
-                              }}
-                              className="flex-1 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center justify-center gap-2 font-medium transition-colors"
-                            >
-                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                              </svg>
-                              Download Photo
-                            </button>
+                            {imgSrc && (
+                              <button
+                                onClick={() => viewPhoto(request.event_name, imgSrc)}
+                                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center justify-center gap-2 font-medium transition-colors"
+                              >
+                                View Full Size
+                              </button>
+                            )}
+                            {driveProof && (
+                              <a
+                                href={driveViewUrl(driveProof)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex-1 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg flex items-center justify-center gap-2 font-medium transition-colors"
+                              >
+                                Open in Google Drive
+                              </a>
+                            )}
                           </div>
                         </>
                       ) : (

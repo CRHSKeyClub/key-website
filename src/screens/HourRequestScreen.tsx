@@ -5,6 +5,7 @@ import { useHours } from '../contexts/HourContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useModal } from '../contexts/ModalContext';
 import CustomDatePicker from '../components/CustomDatePicker';
+import { fileToProofPayload } from '../utils/proofPhoto';
 
 interface HourRequestData {
   studentSNumber: string;
@@ -72,20 +73,6 @@ export default function HourRequestScreen() {
     setImagePreview(null);
   };
 
-  // Convert image to base64
-  const convertImageToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        resolve(result);
-      };
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
-  };
-
-  // Submit hour request
   const handleSubmitRequest = async () => {
     console.log('🚀 handleSubmitRequest called');
     
@@ -153,28 +140,33 @@ export default function HourRequestScreen() {
       // Add delay to show processing stage
       await new Promise(resolve => setTimeout(resolve, 1000));
       
-      setSubmittingStage('saving');
-      
-      let imageData = null;
-      if (image) {
-        try {
-          imageData = await convertImageToBase64(image);
-          console.log('✅ Image converted to base64');
-        } catch (error) {
-          console.error('❌ Image conversion failed:', error);
-        }
+      setSubmittingStage('uploading');
+
+      let imagePayload;
+      try {
+        imagePayload = await fileToProofPayload(image);
+      } catch (error) {
+        console.error('❌ Image conversion failed:', error);
+        showModal({
+          title: 'Photo Error',
+          message: 'Could not read the proof photo. Please choose the image again.',
+          onCancel: () => {},
+          onConfirm: () => {},
+          cancelText: '',
+          confirmText: 'OK',
+          icon: 'alert-circle',
+          iconColor: '#ff4d4d'
+        });
+        return;
       }
 
-      // Submit to backend via HourContext
+      setSubmittingStage('saving');
+
       await submitHourRequest({
         ...requestData,
-        imageData: imageData
+        imageData: imagePayload.dataUrl,
+        imageName: imagePayload.fileName
       });
-      
-      if (imageData) {
-        setSubmittingStage('uploading');
-        await new Promise(resolve => setTimeout(resolve, 1500));
-      }
       
       setSubmittingStage('completing');
       await new Promise(resolve => setTimeout(resolve, 800));

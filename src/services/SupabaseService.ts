@@ -1,4 +1,10 @@
 import { supabase } from './supabaseClient';
+import {
+  createDriveToken,
+  createStorageToken,
+  hasDriveProof,
+  type DriveProofInfo
+} from '../utils/proofPhoto';
 
 type ProofPhotoStorageInfo = {
   bucket: string;
@@ -866,32 +872,64 @@ class SupabaseService {
       }
 
       if (requestData.imageData) {
-        descriptionParts.push(`[PHOTO_DATA:${requestData.imageData}]`);
+        const { mimeType, base64Data } = this.parsePhotoToken(requestData.imageData);
+        if (!base64Data) {
+          throw new Error('The proof photo could not be read. Please choose the image again.');
+        }
+
+        const studentIdentifier = this.sanitizeForFilename(requestData.studentSNumber || requestData.studentName || 'student');
+        const eventIdentifier = this.sanitizeForFilename(requestData.eventName || 'event');
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const extension = this.getExtensionFromMimeType(mimeType);
+        const baseFileName = [studentIdentifier, eventIdentifier, timestamp].filter(Boolean).join('_') || `proof_${timestamp}`;
+        const fileName = requestData.imageName || `${baseFileName}.${extension}`;
+
+        let driveInfo: DriveProofInfo | null = null;
+        let storageInfo: ProofPhotoStorageInfo | null = null;
+        let lastUploadError: unknown = null;
 
         try {
-          const { mimeType, base64Data } = this.parsePhotoToken(requestData.imageData);
-          const studentIdentifier = this.sanitizeForFilename(requestData.studentSNumber || requestData.studentName || 'student');
-          const eventIdentifier = this.sanitizeForFilename(requestData.eventName || 'event');
-          const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-          const extension = this.getExtensionFromMimeType(mimeType);
-          const baseFileName = [studentIdentifier, eventIdentifier, timestamp].filter(Boolean).join('_') || `proof_${timestamp}`;
-          const storageFileName = `${baseFileName}.${extension}`;
+          driveInfo = await this.uploadProofPhotoBytesToDrive({
+            base64Data,
+            mimeType,
+            fileName,
+            metadata: {
+              studentName: requestData.studentName,
+              studentNumber: requestData.studentSNumber,
+              eventName: requestData.eventName,
+              eventDate: requestData.eventDate,
+              uploadedAt: new Date().toISOString()
+            }
+          });
+          descriptionParts.push(createDriveToken(driveInfo));
+          insertData.image_name = driveInfo.fileName;
+        } catch (driveError) {
+          lastUploadError = driveError;
+          console.error('❌ Failed to upload proof photo to Google Drive:', driveError);
+        }
 
-          const storageInfo = await this.uploadProofPhotoToStorage({
+        try {
+          storageInfo = await this.uploadProofPhotoToStorage({
             base64Data,
             mimeType,
             studentIdentifier,
             eventIdentifier,
-            fileName: storageFileName
+            fileName
           });
-
-          descriptionParts.push(this.createStorageToken(storageInfo));
-          insertData.image_name = storageInfo.fileName;
-        } catch (storageError) {
-          console.error('❌ Failed to upload proof photo to Supabase storage:', storageError);
-          if (requestData.imageName && !insertData.image_name) {
-            insertData.image_name = requestData.imageName;
+          descriptionParts.push(createStorageToken(storageInfo));
+          if (!insertData.image_name) {
+            insertData.image_name = storageInfo.fileName;
           }
+        } catch (storageError) {
+          lastUploadError = lastUploadError || storageError;
+          console.error('❌ Failed to upload proof photo to Supabase storage:', storageError);
+        }
+
+        if (!driveInfo && !storageInfo) {
+          const detail = lastUploadError instanceof Error ? lastUploadError.message : 'Upload failed';
+          throw new Error(
+            `Could not upload the proof photo, so the hour request was not saved. Please try again. (${detail})`
+          );
         }
       }
 
@@ -1072,38 +1110,11 @@ class SupabaseService {
     pageSize: number = 25  // Reduced from 50 to 25 to reduce egress
   ) {
     try {
-      // Table has 15 columns total:
-      // id, student_s_number, student_name, event_name, event_date, hours_requested, 
-      // description, status, submitted_at, reviewed_at, reviewed_by, admin_notes, 
-      // proof_image_url, image_name, type
-      // We're only requesting 12 to save bandwidth (excluding description, admin_notes, proof_image_url)
-      const requestedColumns = 'id, student_s_number, student_name, event_name, event_date, hours_requested, type, status, submitted_at, reviewed_at, reviewed_by, image_name';
-      console.log(`📊 Querying hour_requests table - Requested columns (12 of 15):`, requestedColumns);
-      console.log(`📊 Missing columns: description, admin_notes, proof_image_url`);
-      
-      // First, let's check what ALL columns exist by querying one row with select('*')
-      const { data: sampleData, error: sampleError } = await supabase
-        .from('hour_requests')
-        .select('*')
-        .eq('status', 'pending')
-        .limit(1)
-        .maybeSingle();
-      
-      if (sampleData && !sampleError) {
-        const allColumns = Object.keys(sampleData);
-        console.log(`📊 ALL columns in hour_requests table (${allColumns.length} total):`, allColumns);
-        console.log(`📊 Expected 15 columns, found ${allColumns.length} columns`);
-        console.log(`📊 Complete column list:`, allColumns);
-      } else if (sampleError && sampleError.code !== 'PGRST116') {
-        console.warn(`⚠️ Could not fetch sample row to check all columns:`, sampleError.message);
-      }
-      
+      const requestedColumns = 'id, student_s_number, student_name, event_name, event_date, hours_requested, type, status, submitted_at, reviewed_at, reviewed_by, image_name, description';
+
       let query = supabase
         .from('hour_requests')
-        .select(
-          // Exclude description to reduce load - images loaded on-demand via button
-          requestedColumns
-        )
+        .select(requestedColumns)
         .eq('status', 'pending')
         // ASC order so Postgres can walk the index efficiently
         .order('submitted_at', { ascending: true })
@@ -1190,12 +1201,12 @@ class SupabaseService {
       // - all → query both tables and combine
       
       if (status === 'all') {
-        const requestedColumns = 'id, student_s_number, student_name, event_name, event_date, hours_requested, type, status, submitted_at, reviewed_at, reviewed_by, image_name';
+        const requestedColumns = 'id, student_s_number, student_name, event_name, event_date, hours_requested, type, status, submitted_at, reviewed_at, reviewed_by, image_name, description';
         console.log(`📊 Searching both tables (all status) - Requested columns:`, requestedColumns);
         
         // Query both tables and combine results
         const [pendingData, archiveData] = await Promise.all([
-          // Query pending from main table (exclude description to reduce load)
+          // Query pending from main table
           supabase
             .from('hour_requests')
             .select(requestedColumns)
@@ -1204,7 +1215,7 @@ class SupabaseService {
             .order('submitted_at', { ascending: true })
             .limit(limit),
           
-          // Query approved/rejected from archive table (exclude description to reduce load)
+          // Query approved/rejected from archive table
           supabase
             .from('hour_requests_archive')
             .select(requestedColumns)
@@ -1261,10 +1272,8 @@ class SupabaseService {
       // Query single table based on status
       const tableName = status === 'pending' ? 'hour_requests' : 'hour_requests_archive';
       
-      const requestedColumns = 'id, student_s_number, student_name, event_name, event_date, hours_requested, type, status, submitted_at, reviewed_at, reviewed_by, image_name';
+      const requestedColumns = 'id, student_s_number, student_name, event_name, event_date, hours_requested, type, status, submitted_at, reviewed_at, reviewed_by, image_name, description';
       console.log(`📊 Searching ${tableName} table - Requested columns:`, requestedColumns);
-      
-      // Exclude description to reduce load - images loaded on-demand via button
       let query = supabase
         .from(tableName)
         .select(requestedColumns)
@@ -1757,6 +1766,8 @@ class SupabaseService {
             ...request,
             student_s_number: studentSNumber
           });
+          // Drive upload on approve is best-effort for older rows that still
+          // have PHOTO_DATA. New rows already have PHOTO_DRIVE from submit.
         }
       }
 
@@ -2776,15 +2787,10 @@ class SupabaseService {
     return 'proof-photos';
   }
 
-  private static createStorageToken(info: ProofPhotoStorageInfo) {
-    const parts = [
-      info.bucket ?? '',
-      info.path ?? '',
-      info.mimeType ?? '',
-      info.fileName ?? ''
-    ].map((part) => encodeURIComponent(part));
-
-    return `[PHOTO_STORAGE:${parts.join('|')}]`;
+  static getProofStoragePublicUrl(info: { bucket: string; path: string }): string | null {
+    if (!info.bucket || !info.path) return null;
+    const { data } = supabase.storage.from(info.bucket).getPublicUrl(info.path);
+    return data?.publicUrl || null;
   }
 
   private static base64ToUint8Array(base64: string) {
@@ -2840,12 +2846,14 @@ class SupabaseService {
     const storagePath = `${pathSegments.join('/')}/${finalFileName}`.replace(/\/+/g, '/');
 
     const bytes = this.base64ToUint8Array(params.base64Data);
-    const blob = new Blob([bytes], { type: params.mimeType || 'image/jpeg' });
+    const mimeType = params.mimeType || 'image/jpeg';
+    const file = new File([bytes], finalFileName, { type: mimeType });
 
+    // Do not set contentType here. supabase-js wraps File in FormData; overriding
+    // Content-Type to image/jpeg stores the multipart wrapper instead of the JPEG.
     const { error } = await supabase.storage
       .from(bucket)
-      .upload(storagePath, blob, {
-        contentType: params.mimeType || 'image/jpeg',
+      .upload(storagePath, file, {
         upsert: true
       });
 
@@ -2877,13 +2885,55 @@ class SupabaseService {
     return '/.netlify/functions/upload-proof';
   }
 
+  private static async uploadProofPhotoBytesToDrive(params: {
+    base64Data: string;
+    mimeType: string;
+    fileName: string;
+    metadata?: Record<string, string | number | null | undefined>;
+  }): Promise<DriveProofInfo> {
+    const endpoint = this.getProofUploadEndpoint();
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        base64Data: params.base64Data,
+        mimeType: params.mimeType,
+        fileName: params.fileName,
+        metadata: params.metadata
+      })
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(errorText || `Drive upload failed (${response.status})`);
+    }
+
+    const result = await response.json();
+    if (!result?.fileId) {
+      throw new Error('Drive upload did not return a file id');
+    }
+
+    return {
+      fileId: result.fileId,
+      webViewLink: result.webViewLink || `https://drive.google.com/file/d/${result.fileId}/view`,
+      fileName: params.fileName,
+      mimeType: params.mimeType
+    };
+  }
+
   private static async uploadProofPhotoToDrive(request: any) {
     try {
-      // Check 'description' (actual DB column) first, fallback to 'descriptions' for backwards compatibility
       const description = request?.description || request?.descriptions;
+      if (hasDriveProof(description)) {
+        console.log('ℹ️ Proof photo already stored on Drive for request', request?.id);
+        return;
+      }
+
       const photoToken = this.extractPhotoToken(description);
       if (!photoToken) {
-        console.log('ℹ️ No proof photo found for request', request?.id);
+        console.log('ℹ️ No embedded proof photo found for request', request?.id);
         return;
       }
 
@@ -2896,40 +2946,25 @@ class SupabaseService {
       const studentIdentifier = this.sanitizeForFilename(request?.student_s_number || request?.student_name || 'student');
       const eventIdentifier = this.sanitizeForFilename(request?.event_name || 'event');
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-
       const fileNameParts = [studentIdentifier, eventIdentifier, timestamp].filter(Boolean);
       const fileNameBase = fileNameParts.join('_') || `proof_${timestamp}`;
       const extension = mimeType.split('/')[1] || 'jpg';
       const fileName = `${fileNameBase}.${extension}`;
 
-      const endpoint = this.getProofUploadEndpoint();
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          base64Data,
-          mimeType,
-          fileName,
-          metadata: {
-            requestId: request?.id,
-            studentName: request?.student_name,
-            studentNumber: request?.student_s_number,
-            eventName: request?.event_name,
-            eventDate: request?.event_date,
-            uploadedAt: new Date().toISOString()
-          }
-        })
+      const result = await this.uploadProofPhotoBytesToDrive({
+        base64Data,
+        mimeType,
+        fileName,
+        metadata: {
+          requestId: request?.id,
+          studentName: request?.student_name,
+          studentNumber: request?.student_s_number,
+          eventName: request?.event_name,
+          eventDate: request?.event_date,
+          uploadedAt: new Date().toISOString()
+        }
       });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error('❌ Failed to upload proof photo to Drive:', errorText);
-      } else {
-        const result = await response.json();
-        console.log('✅ Proof photo uploaded to Drive:', result);
-      }
+      console.log('✅ Proof photo uploaded to Drive:', result);
     } catch (error) {
       console.error('❌ Error uploading proof photo to Drive:', error);
     }

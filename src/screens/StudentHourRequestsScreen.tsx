@@ -4,6 +4,14 @@ import { motion } from 'framer-motion';
 import { useHours } from '../contexts/HourContext';
 import { useAuth } from '../contexts/AuthContext';
 import SupabaseService from '../services/SupabaseService';
+import {
+  cleanProofDescription,
+  driveThumbnailUrl,
+  driveViewUrl,
+  extractLegacyPhotoDataUrl,
+  parseDriveToken,
+  parseStorageToken
+} from '../utils/proofPhoto';
 
 interface HourRequest {
   id: string;
@@ -96,41 +104,9 @@ export default function StudentHourRequestsScreen() {
     });
   };
 
-  const extractPhotoData = (description: string) => {
-    if (!description) return null;
-    
-    const patterns = [
-      /Photo: ([^|]+)/,
-      /\[PHOTO_DATA:(.*?)\]/,
-      /data:image\/[^;]+;base64,[^|]+/
-    ];
-    
-    for (const pattern of patterns) {
-      const match = description.match(pattern);
-      if (match) {
-        const photoData = match[1] || match[0];
-        if (photoData.startsWith('data:image/')) {
-          return photoData;
-        }
-        if (photoData && !photoData.startsWith('data:')) {
-          return `data:image/jpeg;base64,${photoData}`;
-        }
-        return photoData;
-      }
-    }
-    
-    return null;
-  };
+  const extractPhotoData = (description: string) => extractLegacyPhotoDataUrl(description);
 
-  const cleanDescription = (description: string) => {
-    if (!description) return '';
-    return description
-      .replace(/Photo: [^|]+/, '')
-      .replace(/\[PHOTO_DATA:.*?\]/, '')
-      .replace(/\[PHOTO_STORAGE:.*?\]/, '')
-      .replace(/data:image\/[^;]+;base64,[^|]+/, '')
-      .trim();
-  };
+  const cleanDescription = (description: string) => cleanProofDescription(description);
 
   const viewPhoto = (imageData: string, eventName: string) => {
     setPhotoModal({
@@ -224,9 +200,12 @@ export default function StudentHourRequestsScreen() {
         {requests.length > 0 ? (
           <div className="space-y-4">
             {requests.map((request, index) => {
-              // Check 'description' first (actual DB column), fallback to 'descriptions' for backwards compatibility
-              const description = request.description || request.descriptions;
+              const description = request.description || (request as { descriptions?: string }).descriptions || '';
+              const driveProof = parseDriveToken(description);
+              const storageProof = parseStorageToken(description);
               const photoData = extractPhotoData(description);
+              const storageUrl = storageProof ? SupabaseService.getProofStoragePublicUrl(storageProof) : null;
+              const imgSrc = photoData || storageUrl || (driveProof ? driveThumbnailUrl(driveProof) : null);
               const cleanDescriptionText = cleanDescription(description);
 
               return (
@@ -275,7 +254,7 @@ export default function StudentHourRequestsScreen() {
                   )}
 
                   {/* Photo Section */}
-                  {photoData && (
+                  {(imgSrc || driveProof) && (
                     <div className="mb-4">
                       <div className="flex items-center gap-2 mb-3">
                         <svg className="w-5 h-5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -283,41 +262,41 @@ export default function StudentHourRequestsScreen() {
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
                         </svg>
                         <span className="text-blue-400 font-semibold">Proof Photo</span>
-                        <div className="flex-1"></div>
-                        <span className="text-xs text-green-400 bg-green-900 px-2 py-1 rounded-full">Click to View</span>
                       </div>
                       
                       <div className="bg-slate-800 rounded-lg p-3 border border-slate-600">
                         <div className="flex items-center gap-4">
-                          <button
-                            onClick={() => viewPhoto(photoData, request.event_name)}
-                            className="relative group"
-                          >
-                            <img 
-                              src={photoData} 
-                              alt="Proof photo thumbnail"
-                              className="w-20 h-20 rounded-lg object-cover border-2 border-blue-400 hover:border-blue-300 transition-colors cursor-pointer"
-                            />
-                            <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-20 rounded-lg transition-all flex items-center justify-center">
-                              <svg className="w-6 h-6 text-white opacity-0 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7" />
-                              </svg>
-                            </div>
-                          </button>
-                          
-                          <div className="flex-1">
-                            <p className="text-slate-300 text-sm mb-2">
-                              Click the photo to view full size
-                            </p>
+                          {imgSrc && (
                             <button
-                              onClick={() => viewPhoto(photoData, request.event_name)}
-                              className="flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded text-sm transition-colors"
+                              onClick={() => viewPhoto(imgSrc, request.event_name)}
+                              className="relative group"
                             >
-                              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                              </svg>
-                              View Full Size
+                              <img 
+                                src={imgSrc} 
+                                alt="Proof photo thumbnail"
+                                className="w-20 h-20 rounded-lg object-cover border-2 border-blue-400 hover:border-blue-300 transition-colors cursor-pointer"
+                              />
                             </button>
+                          )}
+                          <div className="flex-1 space-y-2">
+                            {imgSrc && (
+                              <button
+                                onClick={() => viewPhoto(imgSrc, request.event_name)}
+                                className="flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded text-sm transition-colors"
+                              >
+                                View Full Size
+                              </button>
+                            )}
+                            {driveProof && (
+                              <a
+                                href={driveViewUrl(driveProof)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 bg-green-600 hover:bg-green-700 text-white px-3 py-1 rounded text-sm transition-colors"
+                              >
+                                Open in Google Drive
+                              </a>
+                            )}
                           </div>
                         </div>
                       </div>
